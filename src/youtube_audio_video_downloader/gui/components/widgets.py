@@ -651,12 +651,20 @@ class AlbumMetadataAutoFiller(RetryingThread):
             return
         if self.release_year:
             result["year"] = self.release_year
-        else:
-            try:
-                year_result = self.retry_call(lambda: find_album_release_year(self.lookup_name))
-                result.update(year_result)
-            except Exception as exc:
-                result["errors"].append(f"year: {exc}")  # type: ignore[union-attr]
+            result["year_supplied"] = True
+        try:
+            year_result = self.retry_call(
+                lambda: find_album_release_year(
+                    self.lookup_name, correct_name=True, release_year=self.release_year,
+                )
+            )
+            result.update(year_result)
+            result["year_supplied"] = False
+            self.lookup_name = str(year_result.get("album_name") or self.lookup_name)
+        except Exception as exc:
+            result["errors"].append(f"album: {exc}")  # type: ignore[union-attr]
+            if not isinstance(exc, LookupError):
+                result["lookup_failed"] = True
         if self.isInterruptionRequested():
             return
         try:
@@ -677,6 +685,8 @@ class AlbumMetadataAutoFiller(RetryingThread):
         except Exception as exc:
             source = "individual tracks" if self.individual_tracks else "YouTube jukebox"
             result["errors"].append(f"{source}: {exc}")  # type: ignore[union-attr]
+            if not isinstance(exc, LookupError):
+                result["lookup_failed"] = True
         if self.isInterruptionRequested():
             return
         expected_titles = tuple(
@@ -693,6 +703,8 @@ class AlbumMetadataAutoFiller(RetryingThread):
             )
         except Exception as exc:
             result["errors"].append(f"cover: {exc}")
+            if not isinstance(exc, LookupError):
+                result["lookup_failed"] = True
         if not self.isInterruptionRequested():
             self.completed.emit(self.album_name, result)
 
@@ -1668,6 +1680,20 @@ class JsonBatchEditor(QWidget):
             art_edit = fields.get("album_art")
             link_edit = fields.get("ytb_link")
             changed: list[str] = []
+            name_edit = fields.get("__name__")
+            resolved_name = str(result.get("album_name") or "").strip()
+            if resolved_name and isinstance(name_edit, QLineEdit):
+                # Keep an explicit year in the editable title when the user supplied one.
+                explicit_year = re.search(r"\b(?:19\d{2}|20\d{2})\b", searched_name)
+                if explicit_year:
+                    resolved_name = f"{resolved_name} ({explicit_year.group()})"
+                if name_edit.text().strip() != resolved_name:
+                    name_edit.setText(resolved_name)
+                    changed.append("album name")
+                    self.log_requested.emit(
+                        f'[ALBUM-AUTO-FILL] Matched "{searched_name}" to "{resolved_name}".'
+                    )
+                searched_name = resolved_name
             if (
                 isinstance(year_edit, QLineEdit)
                 and result.get("year")
@@ -1734,10 +1760,19 @@ class JsonBatchEditor(QWidget):
                     f'[ALBUM-AUTO-FILL] Updated "{searched_name}": ' + ", ".join(changed) + "."
                 )
             else:
-                section.set_status("No new data", message)
-                self.log_requested.emit(
-                    f'[ALBUM-AUTO-FILL] No usable metadata found for "{searched_name}".'
+                has_metadata = bool(
+                    result.get("album_name") or result.get("album_art")
+                    or (result.get("year") and not result.get("year_supplied"))
+                    or (isinstance(youtube, dict) and youtube.get("url"))
                 )
+                if has_metadata:
+                    status = "Partially filled" if errors else "Already up to date"
+                else:
+                    status = "Lookup failed" if result.get("lookup_failed") else "Album not found"
+                    if not message:
+                        message = f'No matching album was found for "{searched_name}". Check the title or add a release year.'
+                section.set_status(status, message)
+                self.log_requested.emit(f'[ALBUM-AUTO-FILL] {status}: "{searched_name}".')
             if errors:
                 button.setToolTip(message)
                 self.log_requested.emit(
