@@ -4,6 +4,12 @@ All notable changes to YouTube Media Studio are recorded here. Automated release
 promote curated `Unreleased` notes when present; otherwise they add commit subjects and
 abbreviated hashes to the next version section.
 
+## [Unreleased]
+
+### Fixed
+
+- Save Crystalness changes immediately so the selected appearance survives closing and reopening the app, including when workspace-state persistence is disabled.
+
 ## [2.23.1] - 2026-11-26
 
 ### Fixed

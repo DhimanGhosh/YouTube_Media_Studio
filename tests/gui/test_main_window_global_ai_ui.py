@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import gc
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,6 +39,90 @@ from youtube_audio_video_downloader.services.albums.album_editor import (  # noq
 
 
 class MainWindowGlobalAiUiTest(unittest.TestCase):
+    def _settings_after_process_restart(self) -> dict:
+        """Read the persisted file in a new GUI process without Qt's shared cache."""
+        result = subprocess.run(
+            [sys.executable, "-c", """
+import json
+import sys
+from unittest.mock import patch
+from PyQt6.QtCore import QSettings
+from PyQt6.QtWidgets import QApplication
+from youtube_audio_video_downloader.gui.application.main_window import MainWindow
+app = QApplication([])
+settings = QSettings(sys.argv[1], QSettings.Format.IniFormat)
+with patch('youtube_audio_video_downloader.gui.application.main_window.available_ollama_models',
+           return_value=['global-agent:test']):
+    window = MainWindow(settings=settings, data_directory=sys.argv[2])
+print(json.dumps({
+    'crystalness': window.settings_crystalness.value(),
+    'applied_crystalness': window._crystal_level,
+    'connections': window.settings_connections.value(),
+    'audio_quality': window.settings_audio_quality.currentText(),
+    'video_seek_seconds': window.settings_video_seek_seconds.value(),
+    'remember_video_display_modes': window.settings_remember_video_display_modes.isChecked(),
+    'ai_enabled': window.settings_ai_enabled.isChecked(),
+}))
+window.close()
+""", self.window.settings.fileName(), str(self.data_directory)],
+            capture_output=True, text=True, check=True, timeout=60,
+        )
+        return json.loads(result.stdout)
+
+    def test_crystalness_survives_immediate_close_without_save_or_workspace_memory(self) -> None:
+        self.window.settings_persist_state.setChecked(False)
+        for level in (20, 0, 100):
+            with self.subTest(level=level):
+                self.window.show()
+                self.window.settings_crystalness.setValue(level)
+                self.assertTrue(self.window._crystal_preview_timer.isActive())
+                self.window.close()
+                restored = self._settings_after_process_restart()
+                self.assertEqual(restored["crystalness"], level)
+                self.assertEqual(restored["applied_crystalness"], level)
+
+    def test_saved_settings_from_multiple_categories_survive_process_restart(self) -> None:
+        self.window.settings_connections.setValue(3)
+        self.window.settings_audio_quality.setCurrentText("192")
+        self.window.settings_video_seek_seconds.setValue(7)
+        self.window.settings_remember_video_display_modes.setChecked(True)
+        self.window.settings_ai_enabled.setChecked(False)
+        self.window.settings_crystalness.setValue(20)
+        with patch.object(QMessageBox, "information"):
+            self.window._save_defaults()
+        self.window.close()
+        self.assertEqual(self._settings_after_process_restart(), {
+            "crystalness": 20,
+            "applied_crystalness": 20,
+            "connections": 3,
+            "audio_quality": "192",
+            "video_seek_seconds": 7,
+            "remember_video_display_modes": True,
+            "ai_enabled": False,
+        })
+
+    def test_crystalness_coalesces_disk_flushes_and_schedules_cloud_backup(self) -> None:
+        with patch.object(self.window.settings, "sync") as sync:
+            for level in (21, 22, 23):
+                self.window.settings_crystalness.setValue(level)
+            sync.assert_not_called()
+            self.assertTrue(self.window._cloud_autosave.isActive())
+            for _ in range(20):
+                QTest.qWait(50)
+                if sync.called:
+                    break
+            sync.assert_called_once_with()
+        self.assertFalse(self.window._crystal_preview_timer.isActive())
+
+    def test_restoring_cloud_crystalness_does_not_schedule_another_backup(self) -> None:
+        self.window._cloud_autosave.stop()
+        self.window._applying_cloud_profile = True
+        try:
+            self.window.settings_crystalness.setValue(20)
+            self.assertFalse(self.window._cloud_autosave.isActive())
+        finally:
+            self.window._applying_cloud_profile = False
+
     def test_download_icons_are_visible_in_the_normal_unhovered_state(self) -> None:
         from PyQt6.QtGui import QIcon
         download = next(action.menu() for action in self.window.menuBar().actions() if action.text() == "Download")

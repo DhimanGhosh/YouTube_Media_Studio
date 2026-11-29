@@ -3075,7 +3075,8 @@ class MainWindow(QMainWindow):
         self.settings_crystalness.setRange(0, 100)
         self.settings_crystalness.setValue(self._default_value("crystalness", 65))
         self.settings_crystalness.setToolTip(
-            "Adjust glass transparency, specular highlights, and border brightness live."
+            "Adjust glass transparency, specular highlights, and border brightness live. "
+            "Changes are saved automatically."
         )
         self._crystal_preview_timer = QTimer(self)
         self._crystal_preview_timer.setSingleShot(True)
@@ -3083,6 +3084,7 @@ class MainWindow(QMainWindow):
         self._crystal_preview_timer.timeout.connect(
             lambda: self._apply_crystalness(self.settings_crystalness.value(), persist=False)
         )
+        self._crystal_preview_timer.timeout.connect(lambda: self.settings.sync())
         self.settings_crystalness_value = QLabel(f"{self.settings_crystalness.value()}%")
         self.settings_crystalness_value.setMinimumWidth(42)
         self.settings_crystalness.valueChanged.connect(self._preview_crystalness)
@@ -4633,7 +4635,11 @@ class MainWindow(QMainWindow):
 
     def _preview_crystalness(self, value: int) -> None:
         self.settings_crystalness_value.setText(f"{value}%")
+        # Queue the value immediately; coalesce disk flushes while dragging.
+        # closeEvent also flushes settings if the app closes before this timer.
+        self.settings.setValue("defaults/crystalness", value)
         self._crystal_preview_timer.start()
+        self._schedule_cloud_backup()
 
     def _apply_crystalness(self, value: int, *, persist: bool) -> None:
         level = max(0, min(100, int(value)))
@@ -5376,6 +5382,10 @@ class MainWindow(QMainWindow):
             f"closeEvent active_worker={self._active_worker is not None} "
             f"parallel_jobs={len(self._parallel_jobs)}",
         )
+        # Flush appearance changes even when workspace saving is disabled or
+        # shutdown below must force an exit while a worker is still active.
+        self._crystal_preview_timer.stop()
+        self.settings.sync()
         self.media_library.shutdown()
         if self._active_worker is not None or self._parallel_jobs:
             self.settings.setValue("window/geometry", self.saveGeometry())
