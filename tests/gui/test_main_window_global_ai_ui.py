@@ -73,6 +73,7 @@ window.close()
         self.window.settings_persist_state.setChecked(False)
         for level in (20, 0, 100):
             with self.subTest(level=level):
+                self.window.show()
                 self.window.settings_crystalness.setValue(level)
                 self.assertTrue(self.window._crystal_preview_timer.isActive())
                 self.window.close()
@@ -99,6 +100,28 @@ window.close()
             "remember_video_display_modes": True,
             "ai_enabled": False,
         })
+
+    def test_crystalness_coalesces_disk_flushes_and_schedules_cloud_backup(self) -> None:
+        with patch.object(self.window.settings, "sync") as sync:
+            for level in (21, 22, 23):
+                self.window.settings_crystalness.setValue(level)
+            sync.assert_not_called()
+            self.assertTrue(self.window._cloud_autosave.isActive())
+            for _ in range(20):
+                QTest.qWait(50)
+                if sync.called:
+                    break
+            sync.assert_called_once_with()
+        self.assertFalse(self.window._crystal_preview_timer.isActive())
+
+    def test_restoring_cloud_crystalness_does_not_schedule_another_backup(self) -> None:
+        self.window._cloud_autosave.stop()
+        self.window._applying_cloud_profile = True
+        try:
+            self.window.settings_crystalness.setValue(20)
+            self.assertFalse(self.window._cloud_autosave.isActive())
+        finally:
+            self.window._applying_cloud_profile = False
 
     def test_download_icons_are_visible_in_the_normal_unhovered_state(self) -> None:
         from PyQt6.QtGui import QIcon
