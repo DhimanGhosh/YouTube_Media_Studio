@@ -258,6 +258,26 @@ def test_pinned_macos_ffmpeg_rejects_intel_hosts(monkeypatch, tmp_path) -> None:
         release_tool._download_pinned_macos_ffmpeg(tmp_path)
 
 
+@pytest.mark.parametrize("oversized", ["archive", "binary"])
+def test_pinned_macos_ffmpeg_rejects_oversized_downloads(
+    monkeypatch, macos_runtime_downloads, tmp_path, oversized,
+) -> None:
+    limit = 512
+    monkeypatch.setattr(release_tool, "MACOS_FFMPEG_MAX_BYTES", limit)
+    archive = io.BytesIO()
+    if oversized == "archive":
+        payload = b"x" * (limit + 1)
+    else:
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("ffprobe", b"x" * (limit + 1))
+        payload = archive.getvalue()
+        assert len(payload) < limit
+    macos_runtime_downloads[release_tool.MACOS_FFMPEG_DOWNLOADS[1][1]] = payload
+    with pytest.raises(RuntimeError, match=f"{oversized} exceeds size limit"):
+        release_tool._download_pinned_macos_ffmpeg(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_macos_runtime_packaging_uses_pinned_downloads(
     monkeypatch, macos_runtime_downloads, tmp_path,
 ) -> None:

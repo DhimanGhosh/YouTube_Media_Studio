@@ -56,6 +56,7 @@ MACOS_FFMPEG_DOWNLOADS = (
     ("ffprobe", "https://www.osxexperts.net/ffprobe91arm.zip",
      "a663dbfafcd144f441834bc4af50077ccb969b635775612e5eddb6574f2caed0"),
 )
+MACOS_FFMPEG_MAX_BYTES = 128 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -977,7 +978,12 @@ def _download_pinned_macos_ffmpeg(staging: Path) -> tuple[Path, Path]:
         ):
             request = Request(url, headers={"User-Agent": "YouTube-Media-Studio release builder"})
             with urlopen(request, timeout=120) as response, archive.open("wb") as output:
-                shutil.copyfileobj(response, output)
+                downloaded = 0
+                while chunk := response.read(1024 * 1024):
+                    downloaded += len(chunk)
+                    if downloaded > MACOS_FFMPEG_MAX_BYTES:
+                        raise RuntimeError(f"Pinned macOS {name} archive exceeds size limit")
+                    output.write(chunk)
             with zipfile.ZipFile(archive) as bundle:
                 member = next(
                     (item for item in bundle.infolist()
@@ -986,6 +992,8 @@ def _download_pinned_macos_ffmpeg(staging: Path) -> tuple[Path, Path]:
                 )
                 if member is None:
                     raise RuntimeError(f"Pinned macOS FFmpeg archive is missing {name}")
+                if member.file_size > MACOS_FFMPEG_MAX_BYTES:
+                    raise RuntimeError(f"Pinned macOS {name} binary exceeds size limit")
                 digest = hashlib.sha256()
                 with bundle.open(member) as source, destination.open("wb") as output:
                     while chunk := source.read(1024 * 1024):
