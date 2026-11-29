@@ -8,6 +8,7 @@ abbreviated hashes to the next version section.
 
 ### Fixed
 
+- Fit artist-name review rows to their editors so replacement text remains fully visible with the application theme and larger fonts.
 - Restore macOS installer builds with checksum-verified Apple Silicon FFmpeg and FFprobe downloads, replacing unavailable FFmpeg 7.1 archives that blocked release publication.
 - Save Crystalness changes immediately so the selected appearance survives closing and reopening the app, including when workspace-state persistence is disabled.
 

@@ -636,6 +636,9 @@ class ArtistRepairDialog(QDialog):
             QAbstractItemView.SelectionBehavior.SelectRows
         )
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        rows = self.table.verticalHeader()
+        rows.setMinimumSectionSize(38)
+        rows.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         for row, suggestion in enumerate(suggestions):
             self._populate_row(row, suggestion)
         header = self.table.horizontalHeader()
@@ -704,7 +707,6 @@ class ArtistRepairDialog(QDialog):
         count.setFlags(count.flags() & ~Qt.ItemFlag.ItemIsEditable)
         count.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table.setItem(row, 2, count)
-        self.table.setRowHeight(row, max(self.table.rowHeight(row), 38))
 
     def add_replacement(self) -> None:
         row = self.table.rowCount()
