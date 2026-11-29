@@ -4,6 +4,13 @@ All notable changes to YouTube Media Studio are recorded here. Automated release
 promote curated `Unreleased` notes when present; otherwise they add commit subjects and
 abbreviated hashes to the next version section.
 
+## [Unreleased]
+
+### Fixed
+
+- Resolve clear album-title spelling and transliteration matches during Auto fill album, correct the editable album name, and use that identity for year, tracks, cover, and downloads. Keep ambiguous names and sequel numbers distinct.
+- Replace the empty auto-fill result's No new data badge with Album not found, distinguish lookup failures from missing albums, and label unchanged successful metadata Already up to date.
+
 ## [2.23.2] - 2026-11-30
 
 ### Fixed

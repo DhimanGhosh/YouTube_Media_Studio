@@ -637,13 +637,13 @@ class AlbumMetadataAutoFiller(RetryingThread):
         super().__init__(parent, retry_attempts=retry_attempts)
         self.album_name = album_name
         self.individual_tracks = individual_tracks
-        explicit_match = re.search(r"\b(19\d{2}|20\d{2})\b", album_name)
+        explicit_match = re.search(r"\s+[\[(]?\b(19\d{2}|20\d{2})\b[\])]?\s*$", album_name)
         # A year deliberately included in the album name is the strongest signal,
         # even if a previous failed lookup left a different value in the year field.
         self.release_year = explicit_match.group(1) if explicit_match else release_year.strip()
-        self.lookup_name = re.sub(
-            r"\s*[\[(]?\b(?:19\d{2}|20\d{2})\b[\])]?[\s]*$", "", album_name
-        ).strip()
+        self.lookup_name = (
+            album_name[:explicit_match.start()].strip() if explicit_match else album_name.strip()
+        )
 
     def run(self) -> None:
         result: dict[str, object] = {"errors": []}
@@ -651,12 +651,23 @@ class AlbumMetadataAutoFiller(RetryingThread):
             return
         if self.release_year:
             result["year"] = self.release_year
-        else:
-            try:
-                year_result = self.retry_call(lambda: find_album_release_year(self.lookup_name))
-                result.update(year_result)
-            except Exception as exc:
-                result["errors"].append(f"year: {exc}")  # type: ignore[union-attr]
+            result["year_supplied"] = True
+        try:
+            year_result = self.retry_call(
+                lambda: find_album_release_year(
+                    self.lookup_name, correct_name=True, release_year=self.release_year,
+                )
+            )
+            result.update(year_result)
+            if year_result.get("year"):
+                result["year_supplied"] = False
+            elif not self.release_year:
+                result["errors"].append("year: No release year was found for the matched album.")
+            self.lookup_name = str(year_result.get("album_name") or self.lookup_name)
+        except Exception as exc:
+            result["errors"].append(f"album: {exc}")  # type: ignore[union-attr]
+            if not isinstance(exc, LookupError):
+                result["lookup_failed"] = True
         if self.isInterruptionRequested():
             return
         try:
@@ -677,6 +688,8 @@ class AlbumMetadataAutoFiller(RetryingThread):
         except Exception as exc:
             source = "individual tracks" if self.individual_tracks else "YouTube jukebox"
             result["errors"].append(f"{source}: {exc}")  # type: ignore[union-attr]
+            if not isinstance(exc, LookupError):
+                result["lookup_failed"] = True
         if self.isInterruptionRequested():
             return
         expected_titles = tuple(
@@ -693,6 +706,8 @@ class AlbumMetadataAutoFiller(RetryingThread):
             )
         except Exception as exc:
             result["errors"].append(f"cover: {exc}")
+            if not isinstance(exc, LookupError):
+                result["lookup_failed"] = True
         if not self.isInterruptionRequested():
             self.completed.emit(self.album_name, result)
 
@@ -1441,7 +1456,7 @@ class JsonBatchEditor(QWidget):
                 album_name_edit = name_edit if self.kind == "album" else fields.get("album")
                 form.addRow(
                     "Release Year",
-                    self._release_year_row(widget, album_name_edit, section),
+                    self._release_year_row(widget, album_name_edit, section, fields),
                 )
             else:
                 form.addRow(field.replace("_", " ").title(), widget)
@@ -1630,6 +1645,12 @@ class JsonBatchEditor(QWidget):
         self.log_requested.emit(f'[ALBUM-AUTO-FILL] Searching metadata for "{album_name}".')
         year_edit = fields.get("release_year")
         supplied_year = self._field_value(year_edit) if year_edit is not None else ""
+        year_generation = int(year_edit.property("album_lookup_generation") or 0) + 1
+        year_edit.setProperty("album_lookup_generation", year_generation)
+        year_edit.setProperty("album_auto_fill_busy", True)
+        year_button = fields.get("__find_year_button__")
+        if isinstance(year_button, QPushButton):
+            year_button.setEnabled(False)
         filler = AlbumMetadataAutoFiller(
             album_name,
             supplied_year,
@@ -1644,10 +1665,19 @@ class JsonBatchEditor(QWidget):
                 return
             if name_edit.text().strip() != searched_name:
                 return
+            if self._field_value(year_edit) != supplied_year:
+                return
             self._apply_album_auto_fill_result(searched_name, result, fields, section, button)
+
+        def finish_year_lookup() -> None:
+            if _qt_alive(year_edit):
+                year_edit.setProperty("album_auto_fill_busy", False)
+            if isinstance(year_button, QPushButton) and _qt_alive(year_button):
+                year_button.setEnabled(True)
 
         filler.completed.connect(apply_result)
         filler.finished.connect(lambda: _finish_async_button(button, "Auto fill album"))
+        filler.finished.connect(finish_year_lookup)
         filler.finished.connect(lambda: self._album_auto_fillers.discard(filler))
         filler.finished.connect(filler.deleteLater)
         filler.start()
@@ -1668,6 +1698,20 @@ class JsonBatchEditor(QWidget):
             art_edit = fields.get("album_art")
             link_edit = fields.get("ytb_link")
             changed: list[str] = []
+            name_edit = fields.get("__name__")
+            resolved_name = str(result.get("album_name") or "").strip()
+            if resolved_name and isinstance(name_edit, QLineEdit):
+                # Keep an explicit year in the editable title when the user supplied one.
+                explicit_year = re.search(r"\s+[\[(]?\b(?:19\d{2}|20\d{2})\b[\])]?\s*$", searched_name)
+                if explicit_year and explicit_year.group().strip(" ()[]") not in resolved_name:
+                    resolved_name = f'{resolved_name} ({explicit_year.group().strip(" ()[]")})'
+                if name_edit.text().strip() != resolved_name:
+                    name_edit.setText(resolved_name)
+                    changed.append("album name")
+                    self.log_requested.emit(
+                        f'[ALBUM-AUTO-FILL] Matched "{searched_name}" to "{resolved_name}".'
+                    )
+                searched_name = resolved_name
             if (
                 isinstance(year_edit, QLineEdit)
                 and result.get("year")
@@ -1725,6 +1769,14 @@ class JsonBatchEditor(QWidget):
                 self._apply_individual_album_tracks(
                     searched_name, individual_tracks, fields, section, button
                 )
+                errors = result.get("errors", [])
+                if errors:
+                    message = "\n".join(str(error) for error in errors)
+                    section.set_status(f"{section.status_label.text()} (warnings)", message)
+                    button.setToolTip(message)
+                    self.log_requested.emit(
+                        f'[ALBUM-AUTO-FILL] Lookup warnings for "{searched_name}": {message}'
+                    )
                 return
             errors = result.get("errors", [])
             message = "\n".join(str(error) for error in errors)
@@ -1734,10 +1786,19 @@ class JsonBatchEditor(QWidget):
                     f'[ALBUM-AUTO-FILL] Updated "{searched_name}": ' + ", ".join(changed) + "."
                 )
             else:
-                section.set_status("No new data", message)
-                self.log_requested.emit(
-                    f'[ALBUM-AUTO-FILL] No usable metadata found for "{searched_name}".'
+                has_metadata = bool(
+                    result.get("album_name") or result.get("album_art")
+                    or (result.get("year") and not result.get("year_supplied"))
+                    or (isinstance(youtube, dict) and youtube.get("url"))
                 )
+                if has_metadata:
+                    status = "Partially filled" if errors else "Already up to date"
+                else:
+                    status = "Lookup failed" if result.get("lookup_failed") else "Album not found"
+                    if not message:
+                        message = f'No matching album was found for "{searched_name}". Check the title or add a release year.'
+                section.set_status(status, message)
+                self.log_requested.emit(f'[ALBUM-AUTO-FILL] {status}: "{searched_name}".')
             if errors:
                 button.setToolTip(message)
                 self.log_requested.emit(
@@ -2248,6 +2309,8 @@ class JsonBatchEditor(QWidget):
         section: CollapsibleSection,
     ) -> None:
         album_name = self._field_value(album_edit) if album_edit is not None else ""
+        if year_edit.property("album_auto_fill_busy"):
+            return
         if not album_name:
             year_edit.setToolTip("Enter the album name first.")
             section.set_status("Album needed")
@@ -2262,9 +2325,19 @@ class JsonBatchEditor(QWidget):
             exclude_year=year_edit.text().strip(),
         )
         self._release_year_searchers.add(searcher)
+        searched_year = year_edit.text().strip()
+        generation = year_edit.property("album_lookup_generation")
+
+        def is_current(searched_name: str) -> bool:
+            return (
+                self._field_value(album_edit) == searched_name
+                and year_edit.text().strip() == searched_year
+                and year_edit.property("album_lookup_generation") == generation
+                and not year_edit.property("album_auto_fill_busy")
+            )
 
         def apply_result(searched_name: str, result: dict) -> None:
-            if self._field_value(album_edit) != searched_name:
+            if not is_current(searched_name):
                 return
             year_edit.setText(str(result.get("year") or ""))
             page_title = str(result.get("page_title") or "Wikipedia")
@@ -2272,7 +2345,7 @@ class JsonBatchEditor(QWidget):
             section.set_status("Year found")
 
         def apply_error(searched_name: str, message: str) -> None:
-            if self._field_value(album_edit) == searched_name:
+            if is_current(searched_name):
                 year_edit.setToolTip(message)
                 section.set_status("Year not found")
 
@@ -2773,7 +2846,18 @@ class JsonBatchEditor(QWidget):
                     "true" if fields["track_numbering"].isChecked() else "false"
                 )
                 values["tracks"] = self._track_data(fields["__tracks__"])
-            result[name] = values
+            key = name
+            if self.kind == "album":
+                reserved = {self._field_value(row["fields"]["__name__"]) for row in self.entries}
+                duplicate = 2
+                while key in result:
+                    key = f"{name} [entry {duplicate}]"
+                    duplicate += 1
+                    while key in reserved:
+                        key = f"{name} [entry {duplicate}]"
+                        duplicate += 1
+                entry["serialized_key"] = key
+            result[key] = values
         return result
 
     def load_data(self, payload: dict) -> None:
@@ -2825,7 +2909,7 @@ class JsonBatchEditor(QWidget):
         failed = {str(item) for item in failed_items}
         for entry in self.entries:
             fields = entry["fields"]
-            name = self._field_value(fields["__name__"])
+            name = entry.get("serialized_key", self._field_value(fields["__name__"]))
             prefix = name + " / "
             entry_completed = name in completed
             entry_failed = name in failed or any(item.startswith(prefix) for item in failed)

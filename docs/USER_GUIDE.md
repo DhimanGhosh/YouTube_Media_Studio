@@ -493,7 +493,10 @@ This is the complete **Auto fill album** workflow:
 
 1. Enter the album name. Include a four-digit year in the name when two releases share
    the same title; an explicitly entered year is treated as strong evidence.
-2. Select **Auto fill album**.
+2. Select **Auto fill album**. A clear spelling or transliteration match automatically
+   corrects the album name before looking up its tracks and cover—for example,
+   `Kaho Naa Pyar Hai` can resolve to `Kaho Naa... Pyaar Hai`. Ambiguous near matches
+   are not automatically selected; use a more specific title or release year.
 3. **Search individual full songs** is enabled by default. It reads Wikipedia's track
    list, or an exact album/year match in the Apple Music catalog when Wikipedia has no
    usable list, and finds a separate full-length YouTube audio source for every song.
@@ -509,7 +512,9 @@ This is the complete **Auto fill album** workflow:
 6. In individual-song mode, the single source field is cleared and the app builds one
    row per Wikipedia track. Only close-duration audio/lyrical matches are enabled.
 7. The album row reports the stage—finding metadata, extracting tracks, completed, or a
-   specific failure. Live Logs lists each source.
+   specific failure. **Album not found** means no usable album match was found;
+   **Lookup failed** identifies a service or connection error. A successful lookup
+   that repeats existing metadata shows **Already up to date**. Live Logs lists each source.
 8. Review every populated value. Auto-fill is a starting point, not permission to skip
    identity, boundary, artist, and artwork checks.
 
