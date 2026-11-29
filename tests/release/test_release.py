@@ -198,6 +198,89 @@ def test_pinned_windows_ffmpeg_archive_is_verified_and_safely_extracted(
     assert not (tmp_path / "ffmpeg-8.1.1-essentials_build.zip").exists()
 
 
+@pytest.fixture
+def macos_runtime_downloads(monkeypatch):
+    monkeypatch.setattr(release_tool.platform, "machine", lambda: "arm64")
+    downloads = []
+    archives = {}
+    for name in ("ffmpeg", "ffprobe"):
+        payload = f"static macOS {name}".encode()
+        url = f"https://example.test/{name}.zip"
+        downloads.append((name, url, hashlib.sha256(payload).hexdigest()))
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr(f"nested/{name}", payload)
+        archives[url] = archive.getvalue()
+    monkeypatch.setattr(release_tool, "MACOS_FFMPEG_DOWNLOADS", tuple(downloads))
+    monkeypatch.setattr(
+        release_tool, "urlopen",
+        lambda request, timeout: io.BytesIO(archives[request.full_url]),
+    )
+    return archives
+
+
+def test_pinned_macos_ffmpeg_verifies_extracted_binary_hashes(
+    macos_runtime_downloads, tmp_path,
+) -> None:
+    ffmpeg, ffprobe = release_tool._download_pinned_macos_ffmpeg(tmp_path)
+    assert ffmpeg.read_bytes() == b"static macOS ffmpeg"
+    assert ffprobe.read_bytes() == b"static macOS ffprobe"
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["ffmpeg", "ffprobe"]
+    if os.name != "nt":
+        assert all(binary.stat().st_mode & 0o111 for binary in (ffmpeg, ffprobe))
+
+
+@pytest.mark.parametrize("failure", ["checksum", "missing", "interrupted"])
+def test_failed_macos_download_cleans_archives_and_both_binaries(
+    monkeypatch, macos_runtime_downloads, tmp_path, failure,
+) -> None:
+    url = release_tool.MACOS_FFMPEG_DOWNLOADS[1][1]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("wrong-name" if failure == "missing" else "ffprobe", b"corrupted")
+    macos_runtime_downloads[url] = archive.getvalue()
+    if failure == "interrupted":
+        def download(request, timeout):
+            if request.full_url == url:
+                raise OSError("connection interrupted")
+            return io.BytesIO(macos_runtime_downloads[request.full_url])
+        monkeypatch.setattr(release_tool, "urlopen", download)
+    message = {"checksum": "SHA-256", "missing": "missing ffprobe",
+               "interrupted": "connection interrupted"}[failure]
+    with pytest.raises((RuntimeError, OSError), match=message):
+        release_tool._download_pinned_macos_ffmpeg(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pinned_macos_ffmpeg_rejects_intel_hosts(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(release_tool.platform, "machine", lambda: "x86_64")
+    with pytest.raises(RuntimeError, match="supports arm64 only"):
+        release_tool._download_pinned_macos_ffmpeg(tmp_path)
+
+
+def test_macos_runtime_packaging_uses_pinned_downloads(
+    monkeypatch, macos_runtime_downloads, tmp_path,
+) -> None:
+    monkeypatch.setattr(release_tool, "ROOT", tmp_path)
+    deno = tmp_path / "deno"
+    deno.write_bytes(b"deno")
+    staging = tmp_path / "build" / "runtime-tools" / "macos"
+    commands = []
+    def discover(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0, stdout="RUNTIME_TOOLS_JSON=" + json.dumps({
+            "ffmpeg": str(staging / "ffmpeg"), "ffprobe": str(staging / "ffprobe"),
+            "deno": str(deno),
+        }))
+    monkeypatch.setattr(release_tool.subprocess, "run", discover)
+    verified = []
+    monkeypatch.setattr(release_tool, "_verify_runtime_tools", verified.extend)
+    packaged = release_tool.prepare_runtime_tools("macos")
+    assert [binary.name for binary in packaged] == ["ffmpeg", "ffprobe", "deno"]
+    assert verified == packaged
+    assert "portable_ffmpeg" not in commands[0][-1]
+
+
 def test_macos_desktop_build_rejects_intel_hosts(monkeypatch) -> None:
     monkeypatch.setattr(release_tool.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(release_tool.platform, "machine", lambda: "x86_64")
