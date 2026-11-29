@@ -8,6 +8,7 @@ abbreviated hashes to the next version section.
 
 ### Fixed
 
+- Restore macOS installer builds with checksum-verified Apple Silicon FFmpeg and FFprobe downloads, replacing unavailable FFmpeg 7.1 archives that blocked release publication.
 - Save Crystalness changes immediately so the selected appearance survives closing and reopening the app, including when workspace-state persistence is disabled.
 
 ## [2.23.1] - 2026-11-26

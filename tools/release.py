@@ -48,6 +48,15 @@ WINDOWS_FFMPEG_ARCHIVE_URL = (
 WINDOWS_FFMPEG_ARCHIVE_SHA256 = (
     "6f58ce889f59c311410f7d2b18895b33c03456463486f3b1ebc93d97a0f54541"
 )
+# OSXExperts publishes checksums for the extracted binaries, not their ZIPs.
+# Source: https://www.osxexperts.net/
+MACOS_FFMPEG_DOWNLOADS = (
+    ("ffmpeg", "https://www.osxexperts.net/ffmpeg91arm.zip",
+     "f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f"),
+    ("ffprobe", "https://www.osxexperts.net/ffprobe91arm.zip",
+     "a663dbfafcd144f441834bc4af50077ccb969b635775612e5eddb6574f2caed0"),
+)
+MACOS_FFMPEG_MAX_BYTES = 128 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -787,32 +796,19 @@ def prepare_runtime_tools(target: str) -> list[Path]:
     staging.mkdir(parents=True)
     if target == "linux":
         ffmpeg, ffprobe = _download_pinned_linux_ffmpeg(staging)
-        script = (
-            "import json\n"
-            "import deno\n"
-            "print('RUNTIME_TOOLS_JSON=' + json.dumps({"
-            f"'ffmpeg': {str(ffmpeg)!r}, 'ffprobe': {str(ffprobe)!r}, "
-            "'deno': str(deno.find_deno_bin())}))\n"
-        )
     elif target == "windows":
         ffmpeg, ffprobe = _download_pinned_windows_ffmpeg(staging)
-        script = (
-            "import json\n"
-            "import deno\n"
-            "print('RUNTIME_TOOLS_JSON=' + json.dumps({"
-            f"'ffmpeg': {str(ffmpeg)!r}, 'ffprobe': {str(ffprobe)!r}, "
-            "'deno': str(deno.find_deno_bin())}))\n"
-        )
+    elif target == "macos":
+        ffmpeg, ffprobe = _download_pinned_macos_ffmpeg(staging)
     else:
-        script = (
-            "import json\n"
-            "import deno\n"
-            "from portable_ffmpeg import FFmpegVersions, get_ffmpeg\n"
-            "ffmpeg, ffprobe = get_ffmpeg(FFmpegVersions.V7)\n"
-            "print('RUNTIME_TOOLS_JSON=' + json.dumps({"
-            "'ffmpeg': str(ffmpeg), 'ffprobe': str(ffprobe), "
-            "'deno': str(deno.find_deno_bin())}))\n"
-        )
+        raise ValueError(f"Unsupported desktop runtime target: {target}")
+    script = (
+        "import json\n"
+        "import deno\n"
+        "print('RUNTIME_TOOLS_JSON=' + json.dumps({"
+        f"'ffmpeg': {str(ffmpeg)!r}, 'ffprobe': {str(ffprobe)!r}, "
+        "'deno': str(deno.find_deno_bin())}))\n"
+    )
     command = [
         "uv",
         "run",
@@ -962,6 +958,57 @@ def _download_pinned_windows_ffmpeg(staging: Path) -> tuple[Path, Path]:
         raise
     finally:
         archive.unlink(missing_ok=True)
+    return destinations
+
+
+def _download_pinned_macos_ffmpeg(staging: Path) -> tuple[Path, Path]:
+    """Download static Apple Silicon runtimes and verify their published hashes."""
+
+    machine = platform.machine().casefold()
+    if machine not in {"arm64", "aarch64"}:
+        raise RuntimeError(
+            "The pinned macOS FFmpeg runtime supports arm64 only, "
+            f"not {machine or 'unknown'}"
+        )
+    destinations = (staging / "ffmpeg", staging / "ffprobe")
+    archives = [staging / f"{name}.zip" for name, _, _ in MACOS_FFMPEG_DOWNLOADS]
+    try:
+        for (name, url, expected_hash), archive, destination in zip(
+            MACOS_FFMPEG_DOWNLOADS, archives, destinations
+        ):
+            request = Request(url, headers={"User-Agent": "YouTube-Media-Studio release builder"})
+            with urlopen(request, timeout=120) as response, archive.open("wb") as output:
+                downloaded = 0
+                while chunk := response.read(1024 * 1024):
+                    downloaded += len(chunk)
+                    if downloaded > MACOS_FFMPEG_MAX_BYTES:
+                        raise RuntimeError(f"Pinned macOS {name} archive exceeds size limit")
+                    output.write(chunk)
+            with zipfile.ZipFile(archive) as bundle:
+                member = next(
+                    (item for item in bundle.infolist()
+                     if not item.is_dir() and Path(item.filename).name == name),
+                    None,
+                )
+                if member is None:
+                    raise RuntimeError(f"Pinned macOS FFmpeg archive is missing {name}")
+                if member.file_size > MACOS_FFMPEG_MAX_BYTES:
+                    raise RuntimeError(f"Pinned macOS {name} binary exceeds size limit")
+                digest = hashlib.sha256()
+                with bundle.open(member) as source, destination.open("wb") as output:
+                    while chunk := source.read(1024 * 1024):
+                        output.write(chunk)
+                        digest.update(chunk)
+                if digest.hexdigest() != expected_hash:
+                    raise RuntimeError(f"Pinned macOS {name} failed SHA-256 verification")
+                destination.chmod(destination.stat().st_mode | 0o111)
+    except Exception:
+        for destination in destinations:
+            destination.unlink(missing_ok=True)
+        raise
+    finally:
+        for archive in archives:
+            archive.unlink(missing_ok=True)
     return destinations
 
 
