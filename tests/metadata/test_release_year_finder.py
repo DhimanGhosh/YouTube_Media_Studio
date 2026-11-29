@@ -61,8 +61,39 @@ class ReleaseYearFinderTest(unittest.TestCase):
         api.side_effect = [search, search, {"query": {"pages": [{"revisions": [{
             "slots": {"main": {"content": "| released = 1999"}},
         }]}]}}]
-        with self.assertRaises(LookupError):
-            find_album_release_year("Kaho Naa Pyar Hai", correct_name=True, release_year="2005")
+        result = find_album_release_year("Kaho Naa Pyar Hai", correct_name=True, release_year="2005")
+        self.assertEqual(result["album_name"], "Kaho Naa... Pyaar Hai")
+        self.assertNotIn("year", result)
+
+    @patch("youtube_audio_video_downloader.services.metadata.release_year_finder._wikipedia_api")
+    def test_corrects_name_even_when_page_has_no_release_year(self, api):
+        search = {"query": {"search": [{"title": "Kaho Naa... Pyaar Hai (soundtrack)"}]}}
+        api.side_effect = [search, search, {"query": {"pages": [{"revisions": [{
+            "slots": {"main": {"content": "{{Infobox album|name=Kaho Naa... Pyaar Hai}}"}},
+        }]}]}}]
+        result = find_album_release_year("Kaho Naa Pyar Hai", correct_name=True)
+        self.assertEqual(result["album_name"], "Kaho Naa... Pyaar Hai")
+        self.assertNotIn("year", result)
+
+    @patch("youtube_audio_video_downloader.services.metadata.release_year_finder._wikipedia_api")
+    def test_year_disambiguates_equally_close_titles(self, api):
+        search = {"query": {"search": [
+            {"title": "Magic Nights (soundtrack)"}, {"title": "Magic Lights (soundtrack)"},
+        ]}}
+        def page(year):
+            return {"query": {"pages": [{"revisions": [{
+                "slots": {"main": {"content": f"| released = {year}"}},
+            }]}]}}
+        api.side_effect = [search, search, page("2000"), page("2001")]
+        result = find_album_release_year("Magic Rights", correct_name=True, release_year="2001")
+        self.assertEqual(result["album_name"], "Magic Lights")
+        self.assertEqual(result["year"], "2001")
+
+    @patch("youtube_audio_video_downloader.services.metadata.release_year_finder._api")
+    def test_api_error_is_not_reported_as_missing_album(self, api):
+        api.return_value = {"error": {"code": "maxlag", "info": "Waiting for replication"}}
+        with self.assertRaisesRegex(RuntimeError, "Wikipedia API error"):
+            find_album_release_year("Album", correct_name=True)
 
     def test_extracts_year_from_released_infobox_field(self) -> None:
         text = "{{Infobox album\n| recorded = 2016\n| released = {{Start date|2017|6|3}}\n}}"

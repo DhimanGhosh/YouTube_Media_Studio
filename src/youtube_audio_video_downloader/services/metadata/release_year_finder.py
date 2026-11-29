@@ -17,7 +17,11 @@ _RELEASED_FIELD = re.compile(
 
 
 def _wikipedia_api(params: dict[str, str], timeout: float) -> dict:
-    return _api(params, timeout=timeout)
+    payload = _api(params, timeout=timeout)
+    if payload.get("error"):
+        error = payload["error"]
+        raise RuntimeError(f"Wikipedia API error: {error}")
+    return payload
 
 
 def extract_release_year(wikitext: str) -> str:
@@ -107,7 +111,7 @@ def find_album_release_year(
         best = max(scores, default=0)
         relevant = [item for item, score in zip(results, scores) if score == best and score]
         identities = {music_words(_album_title(str(item["title"]))) for item in relevant}
-        if len(identities) > 1:
+        if len(identities) > 1 and not release_year:
             raise LookupError(f'Multiple possible albums match "{name}". Enter a more specific title.')
     else:
         relevant = [item for item in results if _title_matches(name, str(item.get("title") or ""))]
@@ -119,6 +123,7 @@ def find_album_release_year(
             "soundtrack" not in str(item.get("title", "")).lower(),
         ),
     )
+    resolved = []
     for result in ranked:
         title = str(result.get("title") or "").strip()
         page = _wikipedia_api(
@@ -141,10 +146,23 @@ def find_album_release_year(
             continue
         wikitext = str(revisions[0].get("slots", {}).get("main", {}).get("content") or "")
         year = extract_release_year(wikitext)
+        if correct_name:
+            identity = {"album_name": _album_title(title), "page_title": title}
+            if year and year != exclude_year and (not release_year or year == release_year):
+                identity["year"] = year
+                if len(identities) == 1:
+                    return identity
+            resolved.append(identity)
+            continue
         if year and year != exclude_year and (not release_year or year == release_year):
-            result = {"year": year, "page_title": title}
-            if correct_name:
-                result["album_name"] = _album_title(title)
-            return result
+            return {"year": year, "page_title": title}
+    if resolved:
+        # A supplied year can disambiguate two equally close title spellings.
+        matching_year = [item for item in resolved if item.get("year") == release_year]
+        candidates = matching_year or resolved
+        identities = {music_words(item["album_name"]) for item in candidates}
+        if len(identities) > 1:
+            raise LookupError(f'Multiple possible albums match "{name}". Enter a more specific title.')
+        return next((item for item in candidates if item.get("year")), candidates[0])
     qualifier = "a different release year" if exclude_year else "a release year"
     raise LookupError(f'Wikipedia did not provide {qualifier} for "{name}".')

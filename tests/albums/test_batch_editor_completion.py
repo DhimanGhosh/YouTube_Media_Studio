@@ -703,6 +703,66 @@ class BatchEditorCompletionTest(unittest.TestCase):
         )
         self.assertEqual(entry["section"].status_label.text(), "ALBUM NOT FOUND")
 
+    def test_correction_preserves_duplicate_batch_rows_and_completion_identity(self) -> None:
+        editor = JsonBatchEditor("album")
+        first = editor.add_entry("Kaho Naa... Pyaar Hai", {"release_year": "1999"})
+        second = editor.add_entry("Kaho Naa Pyar Hai", {"release_year": "2000"})
+        editor._apply_album_auto_fill_result(
+            "Kaho Naa Pyar Hai", {"album_name": "Kaho Naa... Pyaar Hai"},
+            second["fields"], second["section"], QPushButton(),
+        )
+        data = editor.data()
+        self.assertEqual(len(data), 2)
+        self.assertEqual([row["release_year"] for row in data.values()], ["1999", "2000"])
+        self.assertEqual({row["album"] for row in data.values()}, {"Kaho Naa... Pyaar Hai"})
+        editor.disable_completed((second["serialized_key"],))
+        self.assertFalse(second["fields"]["download"].isChecked())
+        self.assertTrue(first["fields"]["download"].isChecked())
+        editor.load_data(data)
+        self.assertEqual(len(editor.data()), 2)
+
+    def test_title_year_is_not_duplicated_during_correction(self) -> None:
+        filler = AlbumMetadataAutoFiller("1920 Evil Returns")
+        self.assertEqual(filler.lookup_name, "1920 Evil Returns")
+        self.assertEqual(filler.release_year, "")
+        editor = JsonBatchEditor("album")
+        entry = editor.add_entry("1920 Evil Returns")
+        editor._apply_album_auto_fill_result(
+            "1920 Evil Returns", {"album_name": "1920: Evil Returns", "year": "2012"},
+            entry["fields"], entry["section"], QPushButton(),
+        )
+        self.assertEqual(entry["fields"]["__name__"].text(), "1920: Evil Returns")
+
+    def test_track_matches_keep_cover_lookup_warning_visible(self) -> None:
+        editor = JsonBatchEditor("album")
+        entry = editor.add_entry("Album")
+        button = QPushButton()
+        editor._apply_album_auto_fill_result(
+            "Album", {"individual_tracks": [{"Song": {"ytb_link": "https://youtu.be/abcdefghijk"}}],
+                      "errors": ["cover: Connection timed out"], "lookup_failed": True},
+            entry["fields"], entry["section"], button,
+        )
+        self.assertIn("1/1 INDIVIDUAL TRACKS MATCHED", entry["section"].status_label.text())
+        self.assertIn("WARNINGS", entry["section"].status_label.text())
+        self.assertIn("Connection timed out", entry["section"].status_label.toolTip())
+        self.assertIn("Connection timed out", button.toolTip())
+
+    def test_manual_year_lookup_ignores_result_after_auto_fill_starts(self) -> None:
+        editor = JsonBatchEditor("album")
+        entry = editor.add_entry("Album", {"release_year": "2000"})
+        fields = entry["fields"]
+        from youtube_audio_video_downloader.gui.components.widgets import ReleaseYearSearcher
+        with patch.object(ReleaseYearSearcher, "start"):
+            editor._find_release_year(
+                fields["__name__"], fields["release_year"], QPushButton(), entry["section"],
+            )
+        searcher = next(iter(editor._release_year_searchers))
+        fields["release_year"].setProperty("album_lookup_generation", 1)
+        fields["release_year"].setProperty("album_auto_fill_busy", True)
+        searcher.found.emit("Album", {"year": "2001"})
+        self.assertEqual(fields["release_year"].text(), "2000")
+        editor._release_year_searchers.clear()
+
     def test_lookup_failure_is_distinct_from_album_not_found(self) -> None:
         editor = JsonBatchEditor("album")
         entry = editor.add_entry("Album")
