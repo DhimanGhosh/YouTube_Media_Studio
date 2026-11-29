@@ -3075,7 +3075,8 @@ class MainWindow(QMainWindow):
         self.settings_crystalness.setRange(0, 100)
         self.settings_crystalness.setValue(self._default_value("crystalness", 65))
         self.settings_crystalness.setToolTip(
-            "Adjust glass transparency, specular highlights, and border brightness live."
+            "Adjust glass transparency, specular highlights, and border brightness live. "
+            "Changes are saved automatically."
         )
         self._crystal_preview_timer = QTimer(self)
         self._crystal_preview_timer.setSingleShot(True)
@@ -4633,6 +4634,10 @@ class MainWindow(QMainWindow):
 
     def _preview_crystalness(self, value: int) -> None:
         self.settings_crystalness_value.setText(f"{value}%")
+        # Persist before the debounced repaint so an immediate close cannot lose
+        # the selected appearance, even when workspace persistence is disabled.
+        self.settings.setValue("defaults/crystalness", value)
+        self.settings.sync()
         self._crystal_preview_timer.start()
 
     def _apply_crystalness(self, value: int, *, persist: bool) -> None:

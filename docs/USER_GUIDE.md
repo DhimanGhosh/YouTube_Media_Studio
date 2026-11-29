@@ -278,6 +278,9 @@ more of the blurred desktop; zero restores an opaque background. Windows transpa
 settings and compositor availability can affect the effect. Other platforms retain the
 glassy color treatment and report that native desktop blur is unavailable. Click anywhere
 on the slider to jump directly to that level, or drag its handle to adjust it gradually.
+Crystalness changes are saved automatically and restored when the app reopens, even
+when workspace-state persistence is disabled. Use **Save and apply defaults** to persist
+other edited global defaults.
 
 Application updates use public GitHub Releases and require no Google sign-in. The
 stable 2.x channel is used for all updates.
