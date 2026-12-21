@@ -10,6 +10,10 @@ abbreviated hashes to the next version section.
 
 - Add a saved Latest downloaded library order for songs, videos, and albums, newest first with no date cutoff. Albums use their newest matching track's date, and indexed acquisition dates survive restarts and metadata edits at the same path.
 
+### Fixed
+
+- Restore macOS and Linux installer builds using size-bounded, checksum-pinned static FFmpeg and FFprobe binaries from a GitHub release mirror, replacing unavailable or changed upstream downloads.
+
 ## [2.23.3] - 2026-11-30
 
 ### Fixed

@@ -34,13 +34,6 @@ from youtube_audio_video_downloader.config.app_identity import (
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 ASSETS = ROOT / "assets"
-LINUX_FFMPEG_ARCHIVE_URL = (
-    "https://johnvansickle.com/ffmpeg/old-releases/"
-    "ffmpeg-6.0.1-amd64-static.tar.xz"
-)
-LINUX_FFMPEG_ARCHIVE_SHA256 = (
-    "28268bf402f1083833ea269331587f60a242848880073be8016501d864bd07a5"
-)
 WINDOWS_FFMPEG_ARCHIVE_URL = (
     "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/"
     "ffmpeg-8.1.1-essentials_build.zip"
@@ -48,15 +41,21 @@ WINDOWS_FFMPEG_ARCHIVE_URL = (
 WINDOWS_FFMPEG_ARCHIVE_SHA256 = (
     "6f58ce889f59c311410f7d2b18895b33c03456463486f3b1ebc93d97a0f54541"
 )
-# OSXExperts publishes checksums for the extracted binaries, not their ZIPs.
-# Source: https://www.osxexperts.net/
-MACOS_FFMPEG_DOWNLOADS = (
-    ("ffmpeg", "https://www.osxexperts.net/ffmpeg91arm.zip",
-     "f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f"),
-    ("ffprobe", "https://www.osxexperts.net/ffprobe91arm.zip",
-     "a663dbfafcd144f441834bc4af50077ccb969b635775612e5eddb6574f2caed0"),
-)
-MACOS_FFMPEG_MAX_BYTES = 128 * 1024 * 1024
+# GitHub asset SHA-256 digests from eugeneware/ffmpeg-static release b6.1.1.
+# Pin actual platform binaries: the release tag is not their FFmpeg version.
+STATIC_FFMPEG_RELEASE_URL = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1"
+STATIC_FFMPEG_DOWNLOADS = {
+    "linux": (
+        ("ffmpeg", "linux-x64", "e7e7fb30477f717e6f55f9180a70386c62677ef8a4d4d1a5d948f4098aa3eb99"),
+        ("ffprobe", "linux-x64", "4f231a1960d83e403d08f7971e271707bec278a9ae18e21b8b5b03186668450d"),
+    ),
+    "macos": (
+        ("ffmpeg", "darwin-arm64", "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584"),
+        ("ffprobe", "darwin-arm64", "bb2db6f5d8cef919da12fbf592119a987202a8c060a886f3cab091f9cab90b64"),
+    ),
+}
+STATIC_FFMPEG_MAX_BYTES = 128 * 1024 * 1024
+STATIC_FFMPEG_MAX_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -867,52 +866,54 @@ def prepare_runtime_tools(target: str) -> list[Path]:
 
 
 def _download_pinned_linux_ffmpeg(staging: Path) -> tuple[Path, Path]:
-    """Download and safely extract the checksum-pinned static Linux runtimes."""
+    """Download checksum-pinned, self-contained Linux x64 runtimes."""
 
     machine = platform.machine().casefold()
     if machine not in {"amd64", "x86_64"}:
         raise RuntimeError(
             f"The pinned Linux FFmpeg runtime supports x86_64 only, not {machine or 'unknown'}"
         )
-    archive = staging / "ffmpeg-6.0.1-amd64-static.tar.xz"
-    request = Request(
-        LINUX_FFMPEG_ARCHIVE_URL,
-        headers={"User-Agent": "YouTube-Media-Studio release builder"},
-    )
+    return _download_static_ffmpeg(staging, "linux")
+
+
+def _download_static_ffmpeg(staging: Path, target: str) -> tuple[Path, Path]:
+    """Download fixed GitHub assets, bounded in size and verified before use."""
+
     destinations = (staging / "ffmpeg", staging / "ffprobe")
     try:
-        digest = hashlib.sha256()
-        with urlopen(request, timeout=120) as response, archive.open("wb") as output:
-            while chunk := response.read(1024 * 1024):
-                output.write(chunk)
-                digest.update(chunk)
-        if digest.hexdigest() != LINUX_FFMPEG_ARCHIVE_SHA256:
-            raise RuntimeError("Pinned Linux FFmpeg archive failed SHA-256 verification")
-
-        with tarfile.open(archive, "r:xz") as bundle:
-            for name, destination in zip(("ffmpeg", "ffprobe"), destinations):
-                member = next(
-                    (
-                        candidate
-                        for candidate in bundle.getmembers()
-                        if candidate.isfile() and Path(candidate.name).name == name
-                    ),
-                    None,
-                )
-                if member is None:
-                    raise RuntimeError(f"Pinned Linux FFmpeg archive is missing {name}")
-                source = bundle.extractfile(member)
-                if source is None:
-                    raise RuntimeError(f"Could not read {name} from Linux FFmpeg archive")
-                with source, destination.open("wb") as output:
-                    shutil.copyfileobj(source, output)
-                destination.chmod(destination.stat().st_mode | 0o111)
+        for (name, platform_name, expected_hash), destination in zip(
+            STATIC_FFMPEG_DOWNLOADS[target], destinations, strict=True,
+        ):
+            request = Request(
+                f"{STATIC_FFMPEG_RELEASE_URL}/{name}-{platform_name}",
+                headers={"User-Agent": "YouTube-Media-Studio release builder"},
+            )
+            digest = hashlib.sha256()
+            downloaded = 0
+            started_at = time.monotonic()
+            with urlopen(request, timeout=120) as response, destination.open("wb") as output:
+                while True:
+                    if time.monotonic() - started_at >= STATIC_FFMPEG_MAX_SECONDS:
+                        raise TimeoutError(f"Pinned {target} {name} download exceeded time limit")
+                    # read1 returns available data without waiting for a whole
+                    # MiB to fill, so trickling responses cannot bypass the clock.
+                    chunk = response.read1(1024 * 1024)
+                    if time.monotonic() - started_at >= STATIC_FFMPEG_MAX_SECONDS:
+                        raise TimeoutError(f"Pinned {target} {name} download exceeded time limit")
+                    if not chunk:
+                        break
+                    downloaded += len(chunk)
+                    if downloaded > STATIC_FFMPEG_MAX_BYTES:
+                        raise RuntimeError(f"Pinned {target} {name} binary exceeds size limit")
+                    output.write(chunk)
+                    digest.update(chunk)
+            if digest.hexdigest() != expected_hash:
+                raise RuntimeError(f"Pinned {target} {name} failed SHA-256 verification")
+            destination.chmod(destination.stat().st_mode | 0o111)
     except Exception:
         for destination in destinations:
             destination.unlink(missing_ok=True)
         raise
-    finally:
-        archive.unlink(missing_ok=True)
     return destinations
 
 
@@ -962,7 +963,7 @@ def _download_pinned_windows_ffmpeg(staging: Path) -> tuple[Path, Path]:
 
 
 def _download_pinned_macos_ffmpeg(staging: Path) -> tuple[Path, Path]:
-    """Download static Apple Silicon runtimes and verify their published hashes."""
+    """Download checksum-pinned, self-contained Apple Silicon runtimes."""
 
     machine = platform.machine().casefold()
     if machine not in {"arm64", "aarch64"}:
@@ -970,46 +971,7 @@ def _download_pinned_macos_ffmpeg(staging: Path) -> tuple[Path, Path]:
             "The pinned macOS FFmpeg runtime supports arm64 only, "
             f"not {machine or 'unknown'}"
         )
-    destinations = (staging / "ffmpeg", staging / "ffprobe")
-    archives = [staging / f"{name}.zip" for name, _, _ in MACOS_FFMPEG_DOWNLOADS]
-    try:
-        for (name, url, expected_hash), archive, destination in zip(
-            MACOS_FFMPEG_DOWNLOADS, archives, destinations
-        ):
-            request = Request(url, headers={"User-Agent": "YouTube-Media-Studio release builder"})
-            with urlopen(request, timeout=120) as response, archive.open("wb") as output:
-                downloaded = 0
-                while chunk := response.read(1024 * 1024):
-                    downloaded += len(chunk)
-                    if downloaded > MACOS_FFMPEG_MAX_BYTES:
-                        raise RuntimeError(f"Pinned macOS {name} archive exceeds size limit")
-                    output.write(chunk)
-            with zipfile.ZipFile(archive) as bundle:
-                member = next(
-                    (item for item in bundle.infolist()
-                     if not item.is_dir() and Path(item.filename).name == name),
-                    None,
-                )
-                if member is None:
-                    raise RuntimeError(f"Pinned macOS FFmpeg archive is missing {name}")
-                if member.file_size > MACOS_FFMPEG_MAX_BYTES:
-                    raise RuntimeError(f"Pinned macOS {name} binary exceeds size limit")
-                digest = hashlib.sha256()
-                with bundle.open(member) as source, destination.open("wb") as output:
-                    while chunk := source.read(1024 * 1024):
-                        output.write(chunk)
-                        digest.update(chunk)
-                if digest.hexdigest() != expected_hash:
-                    raise RuntimeError(f"Pinned macOS {name} failed SHA-256 verification")
-                destination.chmod(destination.stat().st_mode | 0o111)
-    except Exception:
-        for destination in destinations:
-            destination.unlink(missing_ok=True)
-        raise
-    finally:
-        for archive in archives:
-            archive.unlink(missing_ok=True)
-    return destinations
+    return _download_static_ffmpeg(staging, "macos")
 
 
 def _verify_runtime_tools(tools: list[Path]) -> None:
