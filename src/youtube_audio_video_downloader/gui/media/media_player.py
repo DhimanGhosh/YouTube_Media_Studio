@@ -1636,20 +1636,6 @@ class MediaLibraryPage(QWidget):
             self._media_type_changed
         )
         row.addWidget(self.media_type_filter)
-        self.library_sort = QComboBox()
-        self.library_sort.setAccessibleName("Library order")
-        self.library_sort.addItem("Default order", "default")
-        self.library_sort.addItem("Latest downloaded", "latest_downloaded")
-        saved_sort = self.library_sort.findData(
-            self.settings.value("library/sort_order", "default")
-        )
-        self.library_sort.setCurrentIndex(max(0, saved_sort))
-        self.library_sort.setToolTip(
-            "Latest downloaded: newest songs, videos, and albums first, with no date cutoff. "
-            "Albums use their newest track's date. This choice is saved across restarts."
-        )
-        self.library_sort.currentIndexChanged.connect(self._library_sort_changed)
-        row.addWidget(self.library_sort)
         self.year_from = OptionalYearSpinBox("From year")
         self.year_to = OptionalYearSpinBox("To year")
         for spin, label in ((self.year_from, "From year"), (self.year_to, "To year")):
@@ -1706,6 +1692,7 @@ class MediaLibraryPage(QWidget):
         self._render_folder_chips()
         self.search.clear()
         self.media_type_filter.setCurrentIndex(0)
+        self.library_sort.setCurrentIndex(0)
         self.video_view_toggle.setChecked(False)
         self._video_aspect_index = 0
         self._video_crop_index = 0
@@ -1790,6 +1777,20 @@ class MediaLibraryPage(QWidget):
         self.match_status = QLabel()
         self.match_status.setObjectName("mutedLabel")
         self.track_action_widgets.append(self.match_status)
+        self.library_sort = QComboBox()
+        self.library_sort.setAccessibleName("Library order")
+        self.library_sort.addItem("Default order", "default")
+        self.library_sort.addItem("Latest downloaded", "latest_downloaded")
+        saved_sort = self.library_sort.findData(
+            self.settings.value("library/sort_order", "default")
+        )
+        self.library_sort.setCurrentIndex(max(0, saved_sort))
+        self.library_sort.setToolTip(
+            "Latest downloaded: newest songs, videos, and albums first, with no date cutoff. "
+            "Albums use their newest track's date. This choice is saved across restarts."
+        )
+        self.library_sort.currentIndexChanged.connect(self._library_sort_changed)
+        self.track_action_widgets.append(self.library_sort)
         self.video_view_toggle = QPushButton("Thumbnails view")
         self.video_view_toggle.setObjectName("secondaryButton")
         self.video_view_toggle.setCheckable(True)
@@ -1883,8 +1884,8 @@ class MediaLibraryPage(QWidget):
         while layout.count():
             layout.takeAt(0)
         width = self.artist_track_splitter.widget(1).width()
-        metadata = self.track_action_widgets[:4]
-        commands = self.track_action_widgets[4:]
+        metadata = self.track_action_widgets[:5]
+        commands = self.track_action_widgets[5:]
         for column, widget in enumerate(metadata):
             layout.addWidget(widget, 0, column)
         layout.setColumnStretch(len(metadata), 1)

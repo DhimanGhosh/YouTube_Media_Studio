@@ -834,7 +834,7 @@ and optionally serves a phone client over trusted same-Wi-Fi access.
 7. Table columns recalculate to the largest visible value whenever the album, artist,
    search, or filter result changes.
 
-Choose **Latest downloaded** beside the media filter to browse songs, videos, and
+Choose **Latest downloaded** above the matching tracks to browse songs, videos, and
 albums in descending download/addition date order. Albums use the newest matching
 track's date. There is no time cutoff: reopening after ten days still shows the last
 download first, then the previous one, and so on. Search, artist, media-type, and
