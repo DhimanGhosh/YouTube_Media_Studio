@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from ctypes import wintypes
@@ -1691,6 +1692,7 @@ class MediaLibraryPage(QWidget):
         self._render_folder_chips()
         self.search.clear()
         self.media_type_filter.setCurrentIndex(0)
+        self.library_sort.setCurrentIndex(0)
         self.video_view_toggle.setChecked(False)
         self._video_aspect_index = 0
         self._video_crop_index = 0
@@ -1775,6 +1777,20 @@ class MediaLibraryPage(QWidget):
         self.match_status = QLabel()
         self.match_status.setObjectName("mutedLabel")
         self.track_action_widgets.append(self.match_status)
+        self.library_sort = QComboBox()
+        self.library_sort.setAccessibleName("Library order")
+        self.library_sort.addItem("Default order", "default")
+        self.library_sort.addItem("Latest downloaded", "latest_downloaded")
+        saved_sort = self.library_sort.findData(
+            self.settings.value("library/sort_order", "default")
+        )
+        self.library_sort.setCurrentIndex(max(0, saved_sort))
+        self.library_sort.setToolTip(
+            "Latest downloaded: newest songs, videos, and albums first, with no date cutoff. "
+            "Albums use their newest track's date. This choice is saved across restarts."
+        )
+        self.library_sort.currentIndexChanged.connect(self._library_sort_changed)
+        self.track_action_widgets.append(self.library_sort)
         self.video_view_toggle = QPushButton("Thumbnails view")
         self.video_view_toggle.setObjectName("secondaryButton")
         self.video_view_toggle.setCheckable(True)
@@ -1868,8 +1884,8 @@ class MediaLibraryPage(QWidget):
         while layout.count():
             layout.takeAt(0)
         width = self.artist_track_splitter.widget(1).width()
-        metadata = self.track_action_widgets[:4]
-        commands = self.track_action_widgets[4:]
+        metadata = self.track_action_widgets[:5]
+        commands = self.track_action_widgets[5:]
         for column, widget in enumerate(metadata):
             layout.addWidget(widget, 0, column)
         layout.setColumnStretch(len(metadata), 1)
@@ -3647,6 +3663,24 @@ class MediaLibraryPage(QWidget):
         if items is None:
             return
         scanned_items = list(items) if isinstance(items, list) else []
+        # Keep acquisition dates across rescans and restarts: retagging or an
+        # atomic metadata rewrite must not turn an old download into a new one.
+        # Separate keys let QSettings merge disjoint updates from multiple app
+        # processes instead of overwriting another scanner's entire date map.
+        self.settings.sync()
+        dated_items = []
+        for item in scanned_items:
+            key = "library/download_dates/" + quote(os.path.normcase(item.path), safe="")
+            try:
+                downloaded_ns = int(self.settings.value(key, 0))
+            except (TypeError, ValueError):
+                downloaded_ns = 0
+            if downloaded_ns <= 0:
+                downloaded_ns = item.downloaded_ns or item.modified_ns
+                self.settings.setValue(key, downloaded_ns)
+            dated_items.append(replace(item, downloaded_ns=downloaded_ns))
+        scanned_items = dated_items
+        self.settings.sync()
         self._update_library_watches(scanned_items)
         log_diagnostic(
             "LIBRARY",
@@ -3752,6 +3786,17 @@ class MediaLibraryPage(QWidget):
     def _selected_media_type(self) -> str:
         value = str(self.media_type_filter.currentData() or MEDIA_TYPE_ALL)
         return value if value in VALID_MEDIA_TYPES else MEDIA_TYPE_ALL
+
+    def _latest_downloaded(self) -> bool:
+        return self.library_sort.currentData() == "latest_downloaded"
+
+    def _library_sort_changed(self, _index: int) -> None:
+        self.settings.setValue("library/sort_order", self.library_sort.currentData())
+        self.apply_filters()
+
+    @staticmethod
+    def _download_order(item: LibraryItem) -> tuple[int, str, str]:
+        return (-(item.downloaded_ns or item.modified_ns), item.title.casefold(), item.path)
 
     def _media_type_items(self) -> list[LibraryItem]:
         return filter_library(
@@ -3927,7 +3972,7 @@ class MediaLibraryPage(QWidget):
             QTimer.singleShot(0, self._start_background_search)
 
     def _apply_search_results(self, matches: list[LibraryItem]) -> None:
-        self.filtered = matches
+        self.filtered = sorted(matches, key=self._download_order) if self._latest_downloaded() else matches
         self._applied_query = self.search.text().strip()
         self._applied_media_type = self._selected_media_type()
         self._populate_table(self.table, self.filtered, include_album_and_type=True)
@@ -4046,6 +4091,11 @@ class MediaLibraryPage(QWidget):
         header = table.horizontalHeader()
         sort_column = header.sortIndicatorSection()
         sort_order = header.sortIndicatorOrder()
+        latest_downloaded = self._latest_downloaded()
+        if latest_downloaded:
+            items = sorted(items, key=self._download_order)
+        header.setSectionsClickable(not latest_downloaded)
+        header.setSortIndicatorShown(not latest_downloaded)
         video_rows = (
             include_album_and_type
             and table is self.table
@@ -4099,8 +4149,8 @@ class MediaLibraryPage(QWidget):
                             else QIcon()
                         )
                         cell.setIcon(icon)
-            table.setSortingEnabled(True)
-            if 0 <= sort_column < table.columnCount():
+            table.setSortingEnabled(not latest_downloaded)
+            if not latest_downloaded and 0 <= sort_column < table.columnCount():
                 table.sortItems(sort_column, sort_order)
             selection_model = table.selectionModel()
             selection_model.clearSelection()
@@ -4250,7 +4300,12 @@ class MediaLibraryPage(QWidget):
         groups: dict[str, list[LibraryItem]] = {}
         for item in self.filtered:
             groups.setdefault(item.album, []).append(item)
-        for album, tracks in sorted(groups.items(), key=lambda pair: pair[0].casefold()):
+        album_groups = sorted(groups.items(), key=lambda pair: pair[0].casefold())
+        if self._latest_downloaded():
+            album_groups.sort(
+                key=lambda pair: -max(track.downloaded_ns or track.modified_ns for track in pair[1])
+            )
+        for album, tracks in album_groups:
             entry = QListWidgetItem(
                 f"{album}\n{tracks[0].artists} • {len(tracks)} track(s)"
             )

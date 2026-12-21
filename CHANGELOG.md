@@ -4,6 +4,12 @@ All notable changes to YouTube Media Studio are recorded here. Automated release
 promote curated `Unreleased` notes when present; otherwise they add commit subjects and
 abbreviated hashes to the next version section.
 
+## [Unreleased]
+
+### Added
+
+- Add a saved Latest downloaded library order for songs, videos, and albums, newest first with no date cutoff. Albums use their newest matching track's date, and indexed acquisition dates survive restarts and metadata edits at the same path.
+
 ## [2.23.3] - 2026-11-30
 
 ### Fixed
