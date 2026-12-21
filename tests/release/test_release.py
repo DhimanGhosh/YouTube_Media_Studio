@@ -83,91 +83,79 @@ def test_every_desktop_target_has_a_native_icon() -> None:
     assert release_tool.desktop_icon_for_target("linux").suffix == ".png"
 
 
-def test_pinned_linux_ffmpeg_archive_is_verified_and_safely_extracted(
-    monkeypatch, tmp_path
-) -> None:
-    monkeypatch.setattr(release_tool.platform, "machine", lambda: "x86_64")
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w:xz") as bundle:
-        for name, payload in (("ffmpeg", b"static ffmpeg"), ("ffprobe", b"static ffprobe")):
-            member = tarfile.TarInfo(f"ffmpeg-static/{name}")
-            member.size = len(payload)
-            bundle.addfile(member, io.BytesIO(payload))
-    payload = archive.getvalue()
+@pytest.fixture
+def static_runtime_downloads(monkeypatch):
+    payloads = {}
+    downloads = {}
+    for target, platform_name in (("linux", "linux-x64"), ("macos", "darwin-arm64")):
+        downloads[target] = []
+        for name in ("ffmpeg", "ffprobe"):
+            payload = f"static {target} {name}".encode()
+            downloads[target].append((name, platform_name, hashlib.sha256(payload).hexdigest()))
+            payloads[f"{release_tool.STATIC_FFMPEG_RELEASE_URL}/{name}-{platform_name}"] = payload
+    monkeypatch.setattr(release_tool, "STATIC_FFMPEG_DOWNLOADS", downloads)
     monkeypatch.setattr(
-        release_tool,
-        "LINUX_FFMPEG_ARCHIVE_SHA256",
-        hashlib.sha256(payload).hexdigest(),
+        release_tool, "urlopen",
+        lambda request, timeout: io.BytesIO(payloads[request.full_url]),
     )
-    monkeypatch.setattr(
-        release_tool,
-        "urlopen",
-        lambda _request, timeout: io.BytesIO(payload),
-    )
-
-    ffmpeg, ffprobe = release_tool._download_pinned_linux_ffmpeg(tmp_path)
-
-    assert ffmpeg.read_bytes() == b"static ffmpeg"
-    assert ffprobe.read_bytes() == b"static ffprobe"
-    if os.name != "nt":
-        assert ffmpeg.stat().st_mode & 0o111
-        assert ffprobe.stat().st_mode & 0o111
-    assert not (tmp_path / "ffmpeg-6.0.1-amd64-static.tar.xz").exists()
+    return payloads
 
 
-def test_pinned_linux_ffmpeg_rejects_non_x64_hosts(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(release_tool.platform, "machine", lambda: "aarch64")
-
-    with pytest.raises(RuntimeError, match="supports x86_64 only"):
-        release_tool._download_pinned_linux_ffmpeg(tmp_path)
-
-
-def test_failed_linux_ffmpeg_extraction_removes_archive_and_partial_files(
-    monkeypatch, tmp_path
-) -> None:
-    monkeypatch.setattr(release_tool.platform, "machine", lambda: "x86_64")
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w:xz") as bundle:
-        member = tarfile.TarInfo("ffmpeg-static/ffmpeg")
-        member.size = 6
-        bundle.addfile(member, io.BytesIO(b"binary"))
-    payload = archive.getvalue()
-    monkeypatch.setattr(
-        release_tool,
-        "LINUX_FFMPEG_ARCHIVE_SHA256",
-        hashlib.sha256(payload).hexdigest(),
-    )
-    monkeypatch.setattr(
-        release_tool,
-        "urlopen",
-        lambda _request, timeout: io.BytesIO(payload),
-    )
-
-    with pytest.raises(RuntimeError, match="missing ffprobe"):
-        release_tool._download_pinned_linux_ffmpeg(tmp_path)
-
-    assert list(tmp_path.iterdir()) == []
+@pytest.mark.parametrize("target,machine", [("linux", "x86_64"), ("macos", "arm64")])
+def test_static_runtimes_verify_both_binaries_and_set_executable_permissions(
+    monkeypatch, static_runtime_downloads, tmp_path, target, machine,
+):
+    monkeypatch.setattr(release_tool.platform, "machine", lambda: machine)
+    download = getattr(release_tool, f"_download_pinned_{target}_ffmpeg")
+    binaries = download(tmp_path)
+    for name, binary in zip(("ffmpeg", "ffprobe"), binaries):
+        assert binary.read_bytes() == f"static {target} {name}".encode()
+        if os.name != "nt":
+            assert binary.stat().st_mode & 0o111
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["ffmpeg", "ffprobe"]
 
 
-def test_failed_linux_ffmpeg_download_removes_partial_archive(
-    monkeypatch, tmp_path
-) -> None:
-    monkeypatch.setattr(release_tool.platform, "machine", lambda: "x86_64")
-    class BrokenResponse(io.BytesIO):
-        def read(self, size=-1):
-            if self.tell():
-                raise OSError("connection interrupted")
-            return super().read(4 if size != 0 else size)
+@pytest.mark.parametrize("target,machine,message", [
+    ("linux", "aarch64", "supports x86_64 only"),
+    ("macos", "x86_64", "supports arm64 only"),
+])
+def test_static_runtimes_reject_incompatible_hosts(monkeypatch, tmp_path, target, machine, message):
+    monkeypatch.setattr(release_tool.platform, "machine", lambda: machine)
+    with pytest.raises(RuntimeError, match=message):
+        getattr(release_tool, f"_download_pinned_{target}_ffmpeg")(tmp_path)
 
-    monkeypatch.setattr(
-        release_tool,
-        "urlopen",
-        lambda _request, timeout: BrokenResponse(b"partial archive"),
-    )
 
-    with pytest.raises(OSError, match="connection interrupted"):
-        release_tool._download_pinned_linux_ffmpeg(tmp_path)
-
+@pytest.mark.parametrize("target", ["linux", "macos"])
+@pytest.mark.parametrize("failure", ["checksum", "empty", "interrupted", "oversized"])
+def test_failed_static_download_removes_both_binaries(
+    monkeypatch, static_runtime_downloads, tmp_path, target, failure,
+):
+    platform_name = release_tool.STATIC_FFMPEG_DOWNLOADS[target][1][1]
+    url = f"{release_tool.STATIC_FFMPEG_RELEASE_URL}/ffprobe-{platform_name}"
+    if failure == "checksum":
+        static_runtime_downloads[url] = b"corrupted"
+    elif failure == "empty":
+        static_runtime_downloads[url] = b""
+    elif failure == "oversized":
+        static_runtime_downloads[url] = b"x" * 1000
+        monkeypatch.setattr(release_tool, "STATIC_FFMPEG_MAX_BYTES", 64)
+    else:
+        class BrokenResponse(io.BytesIO):
+            def read(self, size=-1):
+                if self.tell():
+                    raise OSError("connection interrupted")
+                return super().read(4)
+        monkeypatch.setattr(
+            release_tool, "urlopen",
+            lambda request, timeout: (
+                BrokenResponse(static_runtime_downloads[url]) if request.full_url == url
+                else io.BytesIO(static_runtime_downloads[request.full_url])
+            ),
+        )
+    message = {"checksum": "SHA-256", "empty": "SHA-256",
+               "interrupted": "connection interrupted", "oversized": "exceeds size limit"}[failure]
+    with pytest.raises((RuntimeError, OSError), match=message):
+        release_tool._download_static_ffmpeg(tmp_path, target)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -199,83 +187,9 @@ def test_pinned_windows_ffmpeg_archive_is_verified_and_safely_extracted(
 
 
 @pytest.fixture
-def macos_runtime_downloads(monkeypatch):
+def macos_runtime_downloads(monkeypatch, static_runtime_downloads):
     monkeypatch.setattr(release_tool.platform, "machine", lambda: "arm64")
-    downloads = []
-    archives = {}
-    for name in ("ffmpeg", "ffprobe"):
-        payload = f"static macOS {name}".encode()
-        url = f"https://example.test/{name}.zip"
-        downloads.append((name, url, hashlib.sha256(payload).hexdigest()))
-        archive = io.BytesIO()
-        with zipfile.ZipFile(archive, "w") as bundle:
-            bundle.writestr(f"nested/{name}", payload)
-        archives[url] = archive.getvalue()
-    monkeypatch.setattr(release_tool, "MACOS_FFMPEG_DOWNLOADS", tuple(downloads))
-    monkeypatch.setattr(
-        release_tool, "urlopen",
-        lambda request, timeout: io.BytesIO(archives[request.full_url]),
-    )
-    return archives
-
-
-def test_pinned_macos_ffmpeg_verifies_extracted_binary_hashes(
-    macos_runtime_downloads, tmp_path,
-) -> None:
-    ffmpeg, ffprobe = release_tool._download_pinned_macos_ffmpeg(tmp_path)
-    assert ffmpeg.read_bytes() == b"static macOS ffmpeg"
-    assert ffprobe.read_bytes() == b"static macOS ffprobe"
-    assert sorted(item.name for item in tmp_path.iterdir()) == ["ffmpeg", "ffprobe"]
-    if os.name != "nt":
-        assert all(binary.stat().st_mode & 0o111 for binary in (ffmpeg, ffprobe))
-
-
-@pytest.mark.parametrize("failure", ["checksum", "missing", "interrupted"])
-def test_failed_macos_download_cleans_archives_and_both_binaries(
-    monkeypatch, macos_runtime_downloads, tmp_path, failure,
-) -> None:
-    url = release_tool.MACOS_FFMPEG_DOWNLOADS[1][1]
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr("wrong-name" if failure == "missing" else "ffprobe", b"corrupted")
-    macos_runtime_downloads[url] = archive.getvalue()
-    if failure == "interrupted":
-        def download(request, timeout):
-            if request.full_url == url:
-                raise OSError("connection interrupted")
-            return io.BytesIO(macos_runtime_downloads[request.full_url])
-        monkeypatch.setattr(release_tool, "urlopen", download)
-    message = {"checksum": "SHA-256", "missing": "missing ffprobe",
-               "interrupted": "connection interrupted"}[failure]
-    with pytest.raises((RuntimeError, OSError), match=message):
-        release_tool._download_pinned_macos_ffmpeg(tmp_path)
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_pinned_macos_ffmpeg_rejects_intel_hosts(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(release_tool.platform, "machine", lambda: "x86_64")
-    with pytest.raises(RuntimeError, match="supports arm64 only"):
-        release_tool._download_pinned_macos_ffmpeg(tmp_path)
-
-
-@pytest.mark.parametrize("oversized", ["archive", "binary"])
-def test_pinned_macos_ffmpeg_rejects_oversized_downloads(
-    monkeypatch, macos_runtime_downloads, tmp_path, oversized,
-) -> None:
-    limit = 512
-    monkeypatch.setattr(release_tool, "MACOS_FFMPEG_MAX_BYTES", limit)
-    archive = io.BytesIO()
-    if oversized == "archive":
-        payload = b"x" * (limit + 1)
-    else:
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-            bundle.writestr("ffprobe", b"x" * (limit + 1))
-        payload = archive.getvalue()
-        assert len(payload) < limit
-    macos_runtime_downloads[release_tool.MACOS_FFMPEG_DOWNLOADS[1][1]] = payload
-    with pytest.raises(RuntimeError, match=f"{oversized} exceeds size limit"):
-        release_tool._download_pinned_macos_ffmpeg(tmp_path)
-    assert list(tmp_path.iterdir()) == []
+    return static_runtime_downloads
 
 
 def test_macos_runtime_packaging_uses_pinned_downloads(
