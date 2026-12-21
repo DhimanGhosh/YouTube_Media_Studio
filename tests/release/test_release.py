@@ -141,7 +141,7 @@ def test_failed_static_download_removes_both_binaries(
         monkeypatch.setattr(release_tool, "STATIC_FFMPEG_MAX_BYTES", 64)
     else:
         class BrokenResponse(io.BytesIO):
-            def read(self, size=-1):
+            def read1(self, size=-1):
                 if self.tell():
                     raise OSError("connection interrupted")
                 return super().read(4)
@@ -156,6 +156,24 @@ def test_failed_static_download_removes_both_binaries(
                "interrupted": "connection interrupted", "oversized": "exceeds size limit"}[failure]
     with pytest.raises((RuntimeError, OSError), match=message):
         release_tool._download_static_ffmpeg(tmp_path, target)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_static_download_deadline_stops_trickling_data_and_cleans_outputs(
+    monkeypatch, static_runtime_downloads, tmp_path,
+):
+    class TricklingResponse(io.BytesIO):
+        def read1(self, size=-1):
+            return super().read(1)
+
+    clock = iter((0, 0, 1, 2, release_tool.STATIC_FFMPEG_MAX_SECONDS))
+    monkeypatch.setattr(release_tool.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(
+        release_tool, "urlopen",
+        lambda request, timeout: TricklingResponse(static_runtime_downloads[request.full_url]),
+    )
+    with pytest.raises(TimeoutError, match="download exceeded time limit"):
+        release_tool._download_static_ffmpeg(tmp_path, "linux")
     assert list(tmp_path.iterdir()) == []
 
 

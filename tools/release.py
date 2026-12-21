@@ -55,6 +55,7 @@ STATIC_FFMPEG_DOWNLOADS = {
     ),
 }
 STATIC_FFMPEG_MAX_BYTES = 128 * 1024 * 1024
+STATIC_FFMPEG_MAX_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -889,8 +890,18 @@ def _download_static_ffmpeg(staging: Path, target: str) -> tuple[Path, Path]:
             )
             digest = hashlib.sha256()
             downloaded = 0
+            started_at = time.monotonic()
             with urlopen(request, timeout=120) as response, destination.open("wb") as output:
-                while chunk := response.read(1024 * 1024):
+                while True:
+                    if time.monotonic() - started_at >= STATIC_FFMPEG_MAX_SECONDS:
+                        raise TimeoutError(f"Pinned {target} {name} download exceeded time limit")
+                    # read1 returns available data without waiting for a whole
+                    # MiB to fill, so trickling responses cannot bypass the clock.
+                    chunk = response.read1(1024 * 1024)
+                    if time.monotonic() - started_at >= STATIC_FFMPEG_MAX_SECONDS:
+                        raise TimeoutError(f"Pinned {target} {name} download exceeded time limit")
+                    if not chunk:
+                        break
                     downloaded += len(chunk)
                     if downloaded > STATIC_FFMPEG_MAX_BYTES:
                         raise RuntimeError(f"Pinned {target} {name} binary exceeds size limit")
