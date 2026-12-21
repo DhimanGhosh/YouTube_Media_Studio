@@ -843,6 +843,7 @@ metadata edits at the same path do not make old downloads appear new. Choose
 **Default order** to return to normal table-column sorting and alphabetical albums.
 For existing files, the initial date comes from local file creation time when the
 filesystem provides it, otherwise the modification time captured on the first scan.
+Replacing a file at an already indexed path retains that path's original date.
 
 Right-click an album card or the open album's heading and choose **Queue album** to
 append its tracks to the end of Now Playing without interrupting playback. Tracks

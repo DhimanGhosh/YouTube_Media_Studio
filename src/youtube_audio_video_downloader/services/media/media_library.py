@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -64,7 +65,7 @@ def scan_library(
                 continue
             if path.is_file() and path.suffix.casefold() in MEDIA_EXTENSIONS:
                 resolved = path.resolve()
-                paths[str(resolved).casefold()] = resolved
+                paths[os.path.normcase(str(resolved))] = resolved
     items = []
     for path in paths.values():
         if cancelled and cancelled():
@@ -208,17 +209,18 @@ def _read_item(path: Path) -> LibraryItem:
     except (MutagenError, OSError, TypeError, ValueError):
         pass
     stat = path.stat()
+    # Birth time reflects local acquisition even when a downloader preserves
+    # remote mtime. Python 3.11 exposes Windows creation time as ctime; POSIX
+    # ctime is a metadata-change time and must not be used for acquisition.
+    downloaded_ns = getattr(stat, "st_birthtime_ns", None)
+    if downloaded_ns is None and hasattr(stat, "st_birthtime"):
+        downloaded_ns = round(stat.st_birthtime * 1_000_000_000)
+    if downloaded_ns is None:
+        downloaded_ns = stat.st_ctime_ns if sys.platform == "win32" else stat.st_mtime_ns
     return LibraryItem(
         path=str(path), title=title, album=album, artists=artists, year=year,
         duration_ms=duration_ms,
         media_type="audio" if path.suffix.casefold() in AUDIO_EXTENSIONS else "video",
         modified_ns=stat.st_mtime_ns,
-        # Birth time reflects local acquisition even when a downloader preserves
-        # the remote modification time. POSIX ctime is a metadata-change time,
-        # so use mtime on filesystems without birth time instead. Python 3.11
-        # exposes Windows creation time as ctime, before adding st_birthtime.
-        downloaded_ns=getattr(
-            stat, "st_birthtime_ns",
-            stat.st_ctime_ns if sys.platform == "win32" else stat.st_mtime_ns,
-        ),
+        downloaded_ns=downloaded_ns,
     )

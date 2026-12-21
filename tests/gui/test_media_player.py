@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import quote
 
 import numpy as np
 
@@ -129,6 +130,7 @@ class MediaPlayerPageTest(unittest.TestCase):
         self.page._open_album_by_name("A album")
         self.assertEqual(self.page.album_tracks.item(0, 0).text(), middle.title)
         self.page.items = [replace(track, media_type="video") for track in self.page.items]
+        self.page.items.append(replace(media("Audio only", 2000, 1000), downloaded_ns=999))
         self.page.media_type_filter.setCurrentIndex(self.page.media_type_filter.findData("video"))
         self.page.apply_filters()
         self.assertEqual([track.title for track in self.page.filtered], [new.title, middle.title, old.title])
@@ -158,11 +160,25 @@ class MediaPlayerPageTest(unittest.TestCase):
         self.assertEqual([track.title for track in self.page.filtered], ["Old"])
 
     def test_invalid_saved_download_dates_do_not_break_library_scan(self):
-        for raw in ("broken json", "[]", '{"C:/Short.mp3": "invalid"}'):
+        key = "library/download_dates/" + quote(os.path.normcase("C:/Short.mp3"), safe="")
+        for raw in ("broken date", "[]", -1):
             with self.subTest(raw=raw):
-                self.page.settings.setValue("library/download_dates", raw)
+                self.page.settings.setValue(key, raw)
                 self.page._scan_finished([replace(media("Short", 2005, 1000), downloaded_ns=200)])
                 self.assertEqual(self.page.items[0].downloaded_ns, 200)
+
+    def test_separate_settings_writers_retain_each_others_download_dates(self):
+        other = QSettings(self.page.settings.fileName(), QSettings.Format.IniFormat)
+        other.value("library/download_dates")  # Cache the older settings first.
+        self.page._scan_finished([replace(media("First", 2000, 1000), downloaded_ns=100)])
+        second_key = "library/download_dates/" + quote(os.path.normcase("C:/Second.mp3"), safe="")
+        other.setValue(second_key, 200)
+        other.sync()
+        self.page._scan_finished([
+            replace(media("First", 2000, 1000), downloaded_ns=999),
+            replace(media("Second", 2000, 1000), downloaded_ns=999),
+        ])
+        self.assertEqual([track.downloaded_ns for track in self.page.items], [100, 200])
 
     def test_fix_artist_names_detects_and_applies_case_only_variant(self) -> None:
         self.page.items[0] = replace(self.page.items[0], artists="YO YO Honey Singh")

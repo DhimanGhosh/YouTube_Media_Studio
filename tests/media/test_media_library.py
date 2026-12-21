@@ -28,6 +28,7 @@ class MediaLibraryTest(unittest.TestCase):
         for platform, stat, expected in (
             ("win32", SimpleNamespace(st_birthtime_ns=200, st_mtime_ns=100, st_ctime_ns=300), 200),
             ("win32", SimpleNamespace(st_mtime_ns=100, st_ctime_ns=300), 300),
+            ("darwin", SimpleNamespace(st_birthtime=2.5, st_mtime_ns=100), 2_500_000_000),
             ("linux", SimpleNamespace(st_mtime_ns=100, st_ctime_ns=300), 100),
         ):
             with self.subTest(platform=platform), patch.object(Path, "stat", return_value=stat), patch(
@@ -42,6 +43,24 @@ class MediaLibraryTest(unittest.TestCase):
                 result = _read_item(Path("track.mp3"))
             self.assertEqual(result.downloaded_ns, expected)
             self.assertEqual(result.modified_ns, 100)
+
+    def test_case_distinct_paths_remain_separate_on_case_sensitive_platforms(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upper, lower = root / "Track.mp3", root / "track.mp3"
+            upper.write_bytes(b"upper")
+            lower.write_bytes(b"lower")
+            if upper.samefile(lower):
+                self.skipTest("Requires a case-sensitive filesystem")
+            with patch(
+                "youtube_audio_video_downloader.services.media.media_library.read_media_metadata",
+                return_value=EditableMediaMetadata(),
+            ), patch(
+                "youtube_audio_video_downloader.services.media.media_library.MutagenFile",
+                return_value=None,
+            ):
+                self.assertEqual({entry.path for entry in scan_library([root])},
+                                 {str(upper.resolve()), str(lower.resolve())})
 
     def test_album_search_accepts_transliteration_without_matching_kaalia(self):
         songs = [item(title, artist, "Kal Ho Naa Ho (2003)", 2003) for title, artist in (

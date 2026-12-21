@@ -3665,22 +3665,22 @@ class MediaLibraryPage(QWidget):
         scanned_items = list(items) if isinstance(items, list) else []
         # Keep acquisition dates across rescans and restarts: retagging or an
         # atomic metadata rewrite must not turn an old download into a new one.
-        try:
-            saved_dates = json.loads(str(self.settings.value("library/download_dates", "{}")))
-        except (TypeError, ValueError):
-            saved_dates = {}
-        dates = {
-            key: value for key, value in saved_dates.items()
-            if isinstance(key, str) and type(value) is int and value > 0
-        } if isinstance(saved_dates, dict) else {}
+        # Separate keys let QSettings merge disjoint updates from multiple app
+        # processes instead of overwriting another scanner's entire date map.
+        self.settings.sync()
         dated_items = []
         for item in scanned_items:
-            key = item.path.casefold()
-            downloaded_ns = dates.setdefault(key, item.downloaded_ns or item.modified_ns)
+            key = "library/download_dates/" + quote(os.path.normcase(item.path), safe="")
+            try:
+                downloaded_ns = int(self.settings.value(key, 0))
+            except (TypeError, ValueError):
+                downloaded_ns = 0
+            if downloaded_ns <= 0:
+                downloaded_ns = item.downloaded_ns or item.modified_ns
+                self.settings.setValue(key, downloaded_ns)
             dated_items.append(replace(item, downloaded_ns=downloaded_ns))
         scanned_items = dated_items
-        if dates != saved_dates:
-            self.settings.setValue("library/download_dates", json.dumps(dates))
+        self.settings.sync()
         self._update_library_watches(scanned_items)
         log_diagnostic(
             "LIBRARY",
