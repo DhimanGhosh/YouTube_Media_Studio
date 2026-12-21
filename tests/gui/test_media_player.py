@@ -63,6 +63,7 @@ def media(name: str, year: int, duration: int) -> LibraryItem:
         duration_ms=duration,
         media_type="audio",
         modified_ns=1,
+        downloaded_ns=1,
     )
 
 
@@ -106,6 +107,62 @@ class MediaPlayerPageTest(unittest.TestCase):
         self.app.processEvents()
         self.temporary.cleanup()
         self.environment_patch.stop()
+
+    def test_latest_downloaded_orders_tracks_albums_and_video_views_without_cutoff(self):
+        # All dates are long in the past. Release years and titles deliberately
+        # disagree with acquisition order; an album's newest track wins.
+        old = replace(media("A old", 2020, 1000), album="A album", downloaded_ns=100)
+        new = replace(media("Z new", 1990, 1000), album="Z album", downloaded_ns=300)
+        middle = replace(media("M middle", 2010, 1000), album="A album", downloaded_ns=200)
+        self.page.items = [old, new, middle]
+        self.page.library_sort.setCurrentIndex(1)
+        self.assertEqual(self.page.filtered, [new, middle, old])
+        self.assertEqual(
+            [self.page.table.item(row, 0).text() for row in range(3)],
+            [new.title, middle.title, old.title],
+        )
+        self.assertFalse(self.page.table.isSortingEnabled())
+        self.assertEqual(
+            [self.page.albums.item(row).data(Qt.ItemDataRole.UserRole) for row in range(2)],
+            ["Z album", "A album"],
+        )
+        self.page._open_album_by_name("A album")
+        self.assertEqual(self.page.album_tracks.item(0, 0).text(), middle.title)
+        self.page.items = [replace(track, media_type="video") for track in self.page.items]
+        self.page.media_type_filter.setCurrentIndex(self.page.media_type_filter.findData("video"))
+        self.page.apply_filters()
+        self.assertEqual([track.title for track in self.page.filtered], [new.title, middle.title, old.title])
+        self.assertEqual(self.page.video_grid.item(0).data(Qt.ItemDataRole.UserRole), new.path)
+        self.page.library_sort.setCurrentIndex(0)
+        self.assertTrue(self.page.table.isSortingEnabled())
+        self.assertEqual(self.page.table.item(0, 0).text(), old.title)
+        self.assertEqual(self.page.albums.item(0).data(Qt.ItemDataRole.UserRole), "A album")
+
+    def test_latest_downloaded_survives_restart_and_metadata_rewrite(self):
+        old = replace(media("Old", 2000, 1000), downloaded_ns=100)
+        new = replace(media("New", 2000, 1000), downloaded_ns=200)
+        self.page._scan_finished([old, new])
+        self.page.library_sort.setCurrentIndex(1)
+        self.page.settings.sync()
+        settings_path = self.page.settings.fileName()
+        self.page.shutdown()
+        self.page.deleteLater()
+        self.app.processEvents()
+        self.page = MediaLibraryPage(QSettings(settings_path, QSettings.Format.IniFormat))
+        self.page._scan_finished([replace(old, modified_ns=999, downloaded_ns=999), new])
+        self.assertEqual(self.page.library_sort.currentData(), "latest_downloaded")
+        self.assertEqual([track.title for track in self.page.filtered], ["New", "Old"])
+        self.assertEqual(self.page.items[0].downloaded_ns, 100)
+        self.page.search.setText("Old")
+        self.page.apply_filters()
+        self.assertEqual([track.title for track in self.page.filtered], ["Old"])
+
+    def test_invalid_saved_download_dates_do_not_break_library_scan(self):
+        for raw in ("broken json", "[]", '{"C:/Short.mp3": "invalid"}'):
+            with self.subTest(raw=raw):
+                self.page.settings.setValue("library/download_dates", raw)
+                self.page._scan_finished([replace(media("Short", 2005, 1000), downloaded_ns=200)])
+                self.assertEqual(self.page.items[0].downloaded_ns, 200)
 
     def test_fix_artist_names_detects_and_applies_case_only_variant(self) -> None:
         self.page.items[0] = replace(self.page.items[0], artists="YO YO Honey Singh")

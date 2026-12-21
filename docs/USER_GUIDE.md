@@ -834,6 +834,16 @@ and optionally serves a phone client over trusted same-Wi-Fi access.
 7. Table columns recalculate to the largest visible value whenever the album, artist,
    search, or filter result changes.
 
+Choose **Latest downloaded** beside the media filter to browse songs, videos, and
+albums in descending download/addition date order. Albums use the newest matching
+track's date. There is no time cutoff: reopening after ten days still shows the last
+download first, then the previous one, and so on. Search, artist, media-type, and
+release-year filters still apply. The choice and indexed dates survive restarts;
+metadata edits at the same path do not make old downloads appear new. Choose
+**Default order** to return to normal table-column sorting and alphabetical albums.
+For existing files, the initial date comes from local file creation time when the
+filesystem provides it, otherwise the modification time captured on the first scan.
+
 Right-click an album card or the open album's heading and choose **Queue album** to
 append its tracks to the end of Now Playing without interrupting playback. Tracks
 already queued are skipped, matching the existing song and playlist Queue actions.

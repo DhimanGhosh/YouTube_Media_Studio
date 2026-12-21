@@ -5,12 +5,13 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from mutagen import MutagenError
 
 from youtube_audio_video_downloader.services.media.media_library import (
-    LibraryItem, filter_library, scan_library, split_artists, video_thumbnail_bytes,
+    LibraryItem, _read_item, filter_library, scan_library, split_artists, video_thumbnail_bytes,
 )
 from youtube_audio_video_downloader.services.media.media_metadata import EditableMediaMetadata
 
@@ -23,6 +24,25 @@ def item(title: str, artist: str, album: str, year: int | None, media_type: str 
 
 
 class MediaLibraryTest(unittest.TestCase):
+    def test_acquisition_date_prefers_birth_time_and_never_uses_posix_ctime(self):
+        for platform, stat, expected in (
+            ("win32", SimpleNamespace(st_birthtime_ns=200, st_mtime_ns=100, st_ctime_ns=300), 200),
+            ("win32", SimpleNamespace(st_mtime_ns=100, st_ctime_ns=300), 300),
+            ("linux", SimpleNamespace(st_mtime_ns=100, st_ctime_ns=300), 100),
+        ):
+            with self.subTest(platform=platform), patch.object(Path, "stat", return_value=stat), patch(
+                "youtube_audio_video_downloader.services.media.media_library.sys.platform", platform,
+            ), patch(
+                "youtube_audio_video_downloader.services.media.media_library.read_media_metadata",
+                return_value=EditableMediaMetadata(),
+            ), patch(
+                "youtube_audio_video_downloader.services.media.media_library.MutagenFile",
+                return_value=None,
+            ):
+                result = _read_item(Path("track.mp3"))
+            self.assertEqual(result.downloaded_ns, expected)
+            self.assertEqual(result.modified_ns, 100)
+
     def test_album_search_accepts_transliteration_without_matching_kaalia(self):
         songs = [item(title, artist, "Kal Ho Naa Ho (2003)", 2003) for title, artist in (
             ("Kal Ho Naa Ho", "Sonu Nigam"), ("Maahi Ve", "Shankar Mahadevan"),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -31,6 +32,7 @@ class LibraryItem:
     duration_ms: int
     media_type: str
     modified_ns: int
+    downloaded_ns: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -205,9 +207,18 @@ def _read_item(path: Path) -> LibraryItem:
         duration_ms = max(0, round(float(getattr(media.info, "length", 0.0)) * 1000)) if media else 0
     except (MutagenError, OSError, TypeError, ValueError):
         pass
+    stat = path.stat()
     return LibraryItem(
         path=str(path), title=title, album=album, artists=artists, year=year,
         duration_ms=duration_ms,
         media_type="audio" if path.suffix.casefold() in AUDIO_EXTENSIONS else "video",
-        modified_ns=path.stat().st_mtime_ns,
+        modified_ns=stat.st_mtime_ns,
+        # Birth time reflects local acquisition even when a downloader preserves
+        # the remote modification time. POSIX ctime is a metadata-change time,
+        # so use mtime on filesystems without birth time instead. Python 3.11
+        # exposes Windows creation time as ctime, before adding st_birthtime.
+        downloaded_ns=getattr(
+            stat, "st_birthtime_ns",
+            stat.st_ctime_ns if sys.platform == "win32" else stat.st_mtime_ns,
+        ),
     )
